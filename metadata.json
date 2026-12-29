@@ -1,0 +1,6 @@
+{
+  "name": "LUMS Craft",
+  "description": "Multiplayer 3D voxel recreation of LUMS University with real-time exploration, campus challenges, custom achievements, cosmetic rewards, and Google Maps integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
