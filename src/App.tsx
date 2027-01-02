@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Compass,
   Eye,
+  LayoutGrid,
   Map as MapIcon,
   MessageSquare,
   Moon,
@@ -40,8 +41,9 @@ import { soundEngine } from './game/audio.ts';
 import { CampusMapModal } from './components/CampusMapModal.tsx';
 import { QuestsModal } from './components/QuestsModal.tsx';
 import { SocialModal } from './components/SocialModal.tsx';
+import { MasterplanEditor } from './components/MasterplanEditor.tsx';
 
-type ActiveModal = 'none' | 'map' | 'quests' | 'rewards' | 'social';
+type ActiveModal = 'none' | 'map' | 'quests' | 'rewards' | 'social' | 'blueprint';
 
 interface ToastNote {
   id: number;
@@ -66,8 +68,8 @@ export default function App() {
   });
 
   const [cameraMode, setCameraMode] = useState<CameraMode>('third-person');
-  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('noon');
-  const timeOfDayRef = useRef<TimeOfDay>('noon');
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('sunset');
+  const timeOfDayRef = useRef<TimeOfDay>('sunset');
   timeOfDayRef.current = timeOfDay;
 
   const [buildMode, setBuildMode] = useState(false);
@@ -494,26 +496,25 @@ export default function App() {
         </div>
       )}
 
-      {/* Welcome Entry Overlay over live orbiting 3D campus */}
+      {/* Compact Welcome Entry Card tucked tight in top-left corner */}
       {!started && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/45 p-4">
+        <div className="pointer-events-none fixed inset-0 z-30 flex items-start justify-start p-3">
           <form
             onSubmit={handleEnterCampus}
-            className="animate-modal-in w-full max-w-md rounded-xl border border-slate-700/80 bg-slate-900/94 p-6 shadow-2xl"
+            className="animate-modal-in pointer-events-auto w-full max-w-[232px] rounded-lg border border-slate-700/75 bg-slate-900/86 p-3 shadow-2xl backdrop-blur-sm"
           >
-            <div className="text-xs font-medium text-amber-300">
-              Lahore University of Management Sciences
+            <div className="flex items-baseline justify-between gap-2">
+              <h1 className="font-display text-lg font-extrabold leading-tight tracking-tight text-white">
+                LUMS Craft
+              </h1>
+              <span className="text-[10px] font-medium text-amber-300/90">Sector U</span>
             </div>
-            <h1 className="font-display mt-1 text-3xl font-extrabold tracking-tight text-white">
-              LUMS Craft
-            </h1>
-            <p className="mt-2 text-sm leading-relaxed text-slate-300">
-              Explore a 3D voxel campus in multiplayer—from the Main Gate, Khokha, and Academic
-              Block to the Library, SDSB, SSE, Mosque, Hostels, and Cricket Ground.
+            <p className="mt-0.5 text-[10px] leading-snug text-slate-300/90">
+              3D voxel campus · Sunset view
             </p>
 
-            <div className="mt-5">
-              <label htmlFor="playerName" className="block text-xs font-medium text-slate-300">
+            <div className="mt-2.5">
+              <label htmlFor="playerName" className="sr-only">
                 Explorer Name
               </label>
               <input
@@ -522,21 +523,21 @@ export default function App() {
                 maxLength={20}
                 value={nameInput}
                 onChange={(e) => setNameInput(e.target.value)}
-                placeholder="Enter your nickname..."
-                className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 outline-none focus:border-[#B44332]"
+                placeholder="Your nickname..."
+                className="w-full rounded-md border border-slate-700 bg-slate-950/90 px-2.5 py-1.5 text-[11px] text-white placeholder-slate-500 outline-none focus:border-[#B44332]"
               />
             </div>
 
-            <div className="mt-4">
-              <div className="text-xs font-medium text-slate-300">Hoodie Color</div>
-              <div className="mt-2 flex gap-2.5">
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <span className="text-[10px] font-medium text-slate-400">Hoodie</span>
+              <div className="flex gap-1.5">
                 {SHIRT_COLORS.map((hex) => (
                   <button
                     key={hex}
                     type="button"
                     aria-label={`Hoodie color ${hex}`}
                     onClick={() => setProgress((prev) => ({ ...prev, shirtColor: hex }))}
-                    className={`h-8 w-8 rounded-md border-2 transition-transform ${
+                    className={`h-5 w-5 rounded border-2 transition-transform ${
                       progress.shirtColor === hex
                         ? 'scale-110 border-white'
                         : 'border-transparent opacity-80 hover:opacity-100'
@@ -549,14 +550,22 @@ export default function App() {
 
             <button
               type="submit"
-              className="mt-6 w-full rounded-lg bg-[#B44332] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#993627]"
+              className="mt-2.5 w-full rounded-md bg-[#B44332] px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-[#993627]"
             >
               Enter Campus
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveModal('blueprint')}
+              className="mt-1.5 flex w-full items-center justify-center gap-1 rounded-md border border-amber-600/55 bg-amber-950/45 px-2.5 py-1 text-[10px] font-semibold text-amber-200 transition-colors hover:bg-amber-900/55"
+            >
+              <LayoutGrid className="h-3 w-3" />
+              2D Blueprint Map
+            </button>
 
-            <div className="mt-4 flex flex-wrap justify-between gap-2 text-[11px] text-slate-400">
-              <span>WASD to move · Drag to orbit · Space to jump</span>
-              <span>Room: {room}</span>
+            <div className="mt-2 flex justify-between text-[9px] text-slate-400/90">
+              <span>WASD · Drag · Space</span>
+              <span>{room}</span>
             </div>
           </form>
         </div>
@@ -584,6 +593,13 @@ export default function App() {
 
           {/* Top-Right Compact Functional Action Buttons */}
           <div className="pointer-events-auto fixed right-4 top-4 z-20 flex items-center gap-1.5">
+            <button
+              onClick={() => setActiveModal('blueprint')}
+              className="flex h-9 items-center gap-1.5 rounded-lg border border-amber-600/70 bg-amber-950/85 px-3 text-xs font-medium text-amber-200 hover:bg-amber-900/80 whitespace-nowrap"
+            >
+              <LayoutGrid className="h-3.5 w-3.5 text-amber-300" />
+              <span className="hidden sm:inline">Blueprint</span>
+            </button>
             <button
               onClick={() => setActiveModal('map')}
               className="flex h-9 items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/88 px-3 text-xs font-medium text-slate-100 hover:bg-slate-800 whitespace-nowrap"
@@ -839,6 +855,11 @@ export default function App() {
         leaderboard={mp.leaderboard}
         onSendChat={handleSendChat}
         onSendEmote={handleSendEmote}
+      />
+
+      <MasterplanEditor
+        open={activeModal === 'blueprint'}
+        onClose={() => setActiveModal('none')}
       />
     </div>
   );

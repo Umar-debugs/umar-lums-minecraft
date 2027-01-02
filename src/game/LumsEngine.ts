@@ -10,15 +10,21 @@ import type {
   TimeOfDay,
 } from '../shared/types.ts';
 import {
-  CAMPUS_HALF_SIZE,
   CHAI_SPAWNS,
   CRYSTAL_SPAWNS,
+  KHOKHA_SPAWN,
   LANDMARKS,
   SPRINT_RINGS,
 } from './campusData.ts';
 import { createVoxelMaterialLibrary, type MaterialLibrary } from './textures.ts';
-import { buildLumsCampus, type CampusBuildResult, type ColliderBox } from './campusBuilder.ts';
+import {
+  buildLumsCampus,
+  type CampusBuildResult,
+  type CircleCollider,
+  type ColliderBox,
+} from './campusBuilder.ts';
 import { createVoxelAvatar, type VoxelAvatarRig } from './characterBuilder.ts';
+import { buildCampusLife, type CampusLifeSystem } from './campusLife.ts';
 import { soundEngine } from './audio.ts';
 
 export interface EngineCallbacks {
@@ -69,55 +75,60 @@ const TIME_PRESETS: Record<
     hemiIntensity: number;
     windowEmissive: number;
     lanternEmissive: number;
+    portalEmissive: number;
   }
 > = {
   morning: {
     sky: 0xcbe4f5,
-    fogDensity: 0.0046,
+    fogDensity: 0.0022,
     sunColor: 0xffe8c2,
-    sunIntensity: 1.55,
-    sunPos: [75, 42, -55],
+    sunIntensity: 1.7,
+    sunPos: [145, 68, -110],
     hemiSky: 0xdbeafe,
     hemiGround: 0x9b765b,
-    hemiIntensity: 0.72,
+    hemiIntensity: 0.78,
     windowEmissive: 0.12,
-    lanternEmissive: 0.65,
+    lanternEmissive: 0.75,
+    portalEmissive: 0.3,
   },
   noon: {
     sky: 0x8bc9f2,
-    fogDensity: 0.0036,
+    fogDensity: 0.0018,
     sunColor: 0xfff6e0,
-    sunIntensity: 2.0,
-    sunPos: [62, 96, 48],
+    sunIntensity: 2.1,
+    sunPos: [110, 145, 85],
     hemiSky: 0xbae6fd,
     hemiGround: 0x8d6346,
-    hemiIntensity: 0.8,
+    hemiIntensity: 0.85,
     windowEmissive: 0.05,
     lanternEmissive: 0.55,
+    portalEmissive: 0.18,
   },
   sunset: {
-    sky: 0xf29f6d,
-    fogDensity: 0.0048,
-    sunColor: 0xffb36b,
-    sunIntensity: 1.85,
-    sunPos: [-92, 24, 38],
-    hemiSky: 0xfecba1,
+    sky: 0xea9862,
+    fogDensity: 0.0022,
+    sunColor: 0xffa852,
+    sunIntensity: 2.25,
+    sunPos: [-175, 52, 95],
+    hemiSky: 0xffd7b0,
     hemiGround: 0x5c362c,
-    hemiIntensity: 0.62,
-    windowEmissive: 0.55,
-    lanternEmissive: 1.6,
+    hemiIntensity: 0.72,
+    windowEmissive: 0.65,
+    lanternEmissive: 2.2,
+    portalEmissive: 1.65,
   },
   night: {
     sky: 0x0f1a33,
-    fogDensity: 0.0052,
+    fogDensity: 0.0026,
     sunColor: 0x93c5fd,
-    sunIntensity: 0.55,
-    sunPos: [-45, 78, -60],
+    sunIntensity: 0.62,
+    sunPos: [-95, 130, -110],
     hemiSky: 0x334155,
     hemiGround: 0x1e293b,
-    hemiIntensity: 0.45,
-    windowEmissive: 1.25,
-    lanternEmissive: 2.6,
+    hemiIntensity: 0.52,
+    windowEmissive: 1.35,
+    lanternEmissive: 2.9,
+    portalEmissive: 2.5,
   },
 };
 
@@ -160,26 +171,36 @@ export class LumsEngine {
   private rimLight: THREE.DirectionalLight;
   private mats: MaterialLibrary;
   private campus: CampusBuildResult;
+  private campusLife: CampusLifeSystem;
   private colliders: ColliderBox[];
+  private circleColliders: CircleCollider[];
+  private cameraColliders: ColliderBox[];
+  private boxGrid = new Map<string, ColliderBox[]>();
+  private circleGrid = new Map<string, CircleCollider[]>();
+  private static readonly GRID_CELL = 24;
 
   private localAvatar: VoxelAvatarRig;
-  private playerPos = new THREE.Vector3(60, 0, -58);
+  private playerPos = new THREE.Vector3(KHOKHA_SPAWN.x, 0, KHOKHA_SPAWN.z);
   private playerVelY = 0;
   private onGround = true;
   private canDoubleJump = false;
-  private playerYaw = Math.PI;
-  private camYaw = Math.PI;
-  private camPitch = 0.34;
-  private camDist = 9.5;
+  private playerYaw = KHOKHA_SPAWN.yaw;
+  private camYaw = KHOKHA_SPAWN.yaw;
+  private camPitch = 0.24;
+  private camDist = 9.2;
+  private currentCamDist = 9.2;
   private walkPhase = 0;
   private stepAccum = 0;
   private lastBroadcastAt = 0;
   private localEmote: EmoteType | null = null;
   private localEmoteAt = 0;
+  private lastShadowSunPos = new THREE.Vector3();
+  private chaiOffsets = new Map<string, number>();
+  private crystalOffsets = new Map<string, number>();
 
   private started = false;
   private cameraMode: CameraMode = 'third-person';
-  private timeOfDay: TimeOfDay = 'noon';
+  private timeOfDay: TimeOfDay = 'sunset';
   private buildMode = false;
   private selectedBlockType: BlockType = 'red_brick';
   private superJumpUnlocked = false;
@@ -230,14 +251,18 @@ export class LumsEngine {
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
+      powerPreference: 'default', // Lighter thermals & battery life on MacBooks
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    // Cap pixel ratio at 1.5 on Retina displays (44% fewer shaded pixels than 2.0)
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Static campus shadows: bake on init & only refresh when lighting/blocks change!
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
 
     const w = Math.max(1, container.clientWidth || window.innerWidth);
     const h = Math.max(1, container.clientHeight || window.innerHeight);
@@ -248,7 +273,7 @@ export class LumsEngine {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    const initPreset = TIME_PRESETS.noon;
+    const initPreset = TIME_PRESETS.sunset;
     this.scene.background = new THREE.Color(initPreset.sky);
     this.fog = new THREE.FogExp2(initPreset.sky, initPreset.fogDensity);
     this.scene.fog = this.fog;
@@ -258,9 +283,9 @@ export class LumsEngine {
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(58, w / h, 0.25, 420);
-    this.camera.position.set(28, 34, 44);
-    this.camera.lookAt(0, 4, -8);
+    this.camera = new THREE.PerspectiveCamera(58, w / h, 0.25, 920);
+    this.camera.position.set(-70, 56, 175);
+    this.camera.lookAt(18, 6, 40);
 
     // Warm/cool 3-point outdoor campus lighting rig
     this.hemiLight = new THREE.HemisphereLight(
@@ -272,17 +297,18 @@ export class LumsEngine {
 
     this.sunLight = new THREE.DirectionalLight(initPreset.sunColor, initPreset.sunIntensity);
     this.sunLight.position.set(...initPreset.sunPos);
+    this.lastShadowSunPos.copy(this.sunLight.position);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
-    const d = 105;
+    this.sunLight.shadow.mapSize.set(1024, 1024);
+    const d = 185;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 260;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.04;
+    this.sunLight.shadow.camera.near = 15;
+    this.sunLight.shadow.camera.far = 560;
+    this.sunLight.shadow.bias = -0.0006;
+    this.sunLight.shadow.normalBias = 0.06;
     this.scene.add(this.sunLight);
 
     this.rimLight = new THREE.DirectionalLight(0xc7d2fe, 0.36);
@@ -298,7 +324,14 @@ export class LumsEngine {
     this.mats = createVoxelMaterialLibrary(maxAniso);
     this.campus = buildLumsCampus(this.mats);
     this.colliders = this.campus.colliders;
+    this.circleColliders = this.campus.circleColliders;
+    this.cameraColliders = this.colliders.filter((c) => c.cameraCollide !== false);
+    this.buildSpatialGrid();
     this.scene.add(this.campus.group);
+
+    // Ambient Campus Life: Khokha cats, calm slow-moving road cars, and students/joggers
+    this.campusLife = buildCampusLife();
+    this.scene.add(this.campusLife.group);
 
     // Placed voxel block materials
     this.placedBlockMats = {
@@ -434,6 +467,7 @@ export class LumsEngine {
       g.add(saucer, cup, liquid, steam1, steam2, halo);
       this.scene.add(g);
       this.chaiMeshes.set(sp.id, g);
+      this.chaiOffsets.set(sp.id, sp.id.charCodeAt(sp.id.length - 1));
     });
 
     // SSE Cyan Tech Crystals
@@ -461,6 +495,7 @@ export class LumsEngine {
       g.add(gem, halo);
       this.scene.add(g);
       this.crystalMeshes.set(sp.id, g);
+      this.crystalOffsets.set(sp.id, sp.id.charCodeAt(sp.id.length - 1));
     });
 
     // Sports Sprint Glowing Checkpoint Rings
@@ -613,6 +648,9 @@ export class LumsEngine {
         this.placedBlockMeshes.delete(id);
       }
     });
+    if (!this.isSoftwareGl) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
   }
 
   public upsertRemotePlayer(p: RemotePlayer) {
@@ -797,27 +835,204 @@ export class LumsEngine {
     this.renderer.setSize(w, h);
   }
 
-  private resolveCollisions(nx: number, nz: number, radius = 0.55): [number, number] {
-    let x = THREE.MathUtils.clamp(nx, -CAMPUS_HALF_SIZE + 16, CAMPUS_HALF_SIZE - 16);
-    let z = THREE.MathUtils.clamp(nz, -CAMPUS_HALF_SIZE + 16, CAMPUS_HALF_SIZE - 16);
-    if (this.cameraMode === 'fly' && this.playerPos.y > 14) return [x, z];
+  private buildSpatialGrid() {
+    const cs = LumsEngine.GRID_CELL;
+    this.boxGrid.clear();
+    this.circleGrid.clear();
 
     for (let i = 0; i < this.colliders.length; i++) {
       const c = this.colliders[i];
-      if (this.playerPos.y >= c.topY - 0.1) continue;
-      if (x + radius > c.minX && x - radius < c.maxX && z + radius > c.minZ && z - radius < c.maxZ) {
-        const dLeft = Math.abs(x + radius - c.minX);
-        const dRight = Math.abs(c.maxX - (x - radius));
-        const dTop = Math.abs(z + radius - c.minZ);
-        const dBot = Math.abs(c.maxZ - (z - radius));
-        const m = Math.min(dLeft, dRight, dTop, dBot);
-        if (m === dLeft) x = c.minX - radius;
-        else if (m === dRight) x = c.maxX + radius;
-        else if (m === dTop) z = c.minZ - radius;
-        else z = c.maxZ + radius;
+      const gx0 = Math.floor(c.minX / cs);
+      const gx1 = Math.floor(c.maxX / cs);
+      const gz0 = Math.floor(c.minZ / cs);
+      const gz1 = Math.floor(c.maxZ / cs);
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (let gz = gz0; gz <= gz1; gz++) {
+          const key = `${gx},${gz}`;
+          let list = this.boxGrid.get(key);
+          if (!list) {
+            list = [];
+            this.boxGrid.set(key, list);
+          }
+          list.push(c);
+        }
       }
     }
-    return [x, z];
+
+    for (let i = 0; i < this.circleColliders.length; i++) {
+      const c = this.circleColliders[i];
+      const gx0 = Math.floor((c.x - c.r) / cs);
+      const gx1 = Math.floor((c.x + c.r) / cs);
+      const gz0 = Math.floor((c.z - c.r) / cs);
+      const gz1 = Math.floor((c.z + c.r) / cs);
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (let gz = gz0; gz <= gz1; gz++) {
+          const key = `${gx},${gz}`;
+          let list = this.circleGrid.get(key);
+          if (!list) {
+            list = [];
+            this.circleGrid.set(key, list);
+          }
+          list.push(c);
+        }
+      }
+    }
+  }
+
+  private resolveCollisions(nx: number, nz: number, radius = 0.56): [number, number] {
+    let x = THREE.MathUtils.clamp(nx, -204, 248);
+    let z = THREE.MathUtils.clamp(nz, -214, 172);
+    if (this.cameraMode === 'fly' && this.playerPos.y > 14) return [x, z];
+
+    const cs = LumsEngine.GRID_CELL;
+    const pMinY = this.playerPos.y;
+    const pMaxY = this.playerPos.y + 1.9;
+
+    // Two solver passes prevent snagging in tight corners between benches, lamps, trees & walls
+    for (let pass = 0; pass < 2; pass++) {
+      const gx = Math.floor(x / cs);
+      const gz = Math.floor(z / cs);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const key = `${gx + dx},${gz + dz}`;
+          const boxes = this.boxGrid.get(key);
+          if (boxes) {
+            for (let i = 0; i < boxes.length; i++) {
+              const c = boxes[i];
+              const cMinY = c.minY ?? 0;
+              // Skip if player is cleanly above OR underneath an elevated canopy/bridge/arch!
+              if (pMinY >= c.topY - 0.1 || pMaxY <= cMinY + 0.05) continue;
+              if (
+                x + radius > c.minX &&
+                x - radius < c.maxX &&
+                z + radius > c.minZ &&
+                z - radius < c.maxZ
+              ) {
+                const dLeft = Math.abs(x + radius - c.minX);
+                const dRight = Math.abs(c.maxX - (x - radius));
+                const dTop = Math.abs(z + radius - c.minZ);
+                const dBot = Math.abs(c.maxZ - (z - radius));
+                const m = Math.min(dLeft, dRight, dTop, dBot);
+                if (m === dLeft) x = c.minX - radius;
+                else if (m === dRight) x = c.maxX + radius;
+                else if (m === dTop) z = c.minZ - radius;
+                else z = c.maxZ + radius;
+              }
+            }
+          }
+
+          const circles = this.circleGrid.get(key);
+          if (circles) {
+            for (let i = 0; i < circles.length; i++) {
+              const c = circles[i];
+              const cMinY = c.minY ?? 0;
+              if (pMinY >= c.topY - 0.1 || pMaxY <= cMinY + 0.05) continue;
+              const rx = x - c.x;
+              const rz = z - c.z;
+              const minD = radius + c.r;
+              const distSq = rx * rx + rz * rz;
+              if (distSq < minD * minD) {
+                const dist = Math.sqrt(distSq);
+                if (dist > 0.0001) {
+                  const push = minD - dist;
+                  x += (rx / dist) * push;
+                  z += (rz / dist) * push;
+                } else {
+                  x += minD;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return [THREE.MathUtils.clamp(x, -204, 248), THREE.MathUtils.clamp(z, -214, 172)];
+  }
+
+  // Fast 3D slab ray-vs-AABB intersection returning hit fraction t in [0, 1] or 1 if unobstructed
+  private computeSafeCameraDistance(
+    ox: number,
+    oy: number,
+    oz: number,
+    gx: number,
+    gy: number,
+    gz: number,
+    maxDist: number,
+  ): number {
+    const dx = gx - ox;
+    const dy = gy - oy;
+    const dz = gz - oz;
+    const pad = 0.45;
+    let bestT = 1.0;
+
+    for (let i = 0; i < this.cameraColliders.length; i++) {
+      const c = this.cameraColliders[i];
+      const minX = c.minX - pad;
+      const maxX = c.maxX + pad;
+      const minY = (c.minY ?? 0) - 0.25;
+      const maxY = c.topY + 0.35;
+      const minZ = c.minZ - pad;
+      const maxZ = c.maxZ + pad;
+
+      let tMin = 0;
+      let tMax = bestT;
+
+      if (Math.abs(dx) < 1e-6) {
+        if (ox < minX || ox > maxX) continue;
+      } else {
+        const inv = 1 / dx;
+        let t1 = (minX - ox) * inv;
+        let t2 = (maxX - ox) * inv;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+
+      if (Math.abs(dy) < 1e-6) {
+        if (oy < minY || oy > maxY) continue;
+      } else {
+        const inv = 1 / dy;
+        let t1 = (minY - oy) * inv;
+        let t2 = (maxY - oy) * inv;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+
+      if (Math.abs(dz) < 1e-6) {
+        if (oz < minZ || oz > maxZ) continue;
+      } else {
+        const inv = 1 / dz;
+        let t1 = (minZ - oz) * inv;
+        let t2 = (maxZ - oz) * inv;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+
+      // Hit inside [0, bestT)
+      if (tMin < bestT && tMax >= 0) {
+        bestT = Math.max(0, tMin);
+      }
+    }
+
+    return Math.max(1.25, bestT * maxDist - 0.15);
   }
 
   private animateAvatar(
@@ -872,6 +1087,11 @@ export class LumsEngine {
     this.sunLight.position.x = THREE.MathUtils.damp(this.sunLight.position.x, preset.sunPos[0], 2.5, dt);
     this.sunLight.position.y = THREE.MathUtils.damp(this.sunLight.position.y, preset.sunPos[1], 2.5, dt);
     this.sunLight.position.z = THREE.MathUtils.damp(this.sunLight.position.z, preset.sunPos[2], 2.5, dt);
+    // Re-bake static campus shadows only while the sun angle is actively moving!
+    if (!this.isSoftwareGl && this.sunLight.position.distanceToSquared(this.lastShadowSunPos) > 4) {
+      this.lastShadowSunPos.copy(this.sunLight.position);
+      this.renderer.shadowMap.needsUpdate = true;
+    }
 
     _hemiSkyTarget.setHex(preset.hemiSky);
     _hemiGroundTarget.setHex(preset.hemiGround);
@@ -896,6 +1116,12 @@ export class LumsEngine {
       4,
       dt,
     );
+    this.mats.portalGlow.emissiveIntensity = THREE.MathUtils.damp(
+      this.mats.portalGlow.emissiveIntensity,
+      preset.portalEmissive,
+      4,
+      dt,
+    );
     const starMat = this.starsPoints.material as THREE.PointsMaterial;
     const starTarget = this.timeOfDay === 'night' ? 0.92 : this.timeOfDay === 'sunset' ? 0.25 : 0;
     starMat.opacity = THREE.MathUtils.damp(starMat.opacity, starTarget, 3, dt);
@@ -909,14 +1135,14 @@ export class LumsEngine {
     // Rotating & bobbing Chai Cups
     this.chaiMeshes.forEach((g, id) => {
       if (!g.visible) return;
-      const offset = id.charCodeAt(id.length - 1);
+      const offset = this.chaiOffsets.get(id) ?? 0;
       g.position.y = 1.25 + Math.sin(elapsed * 2.6 + offset) * 0.2;
       g.rotation.y = elapsed * 1.4 + offset;
     });
     // Rotating SSE Crystals
     this.crystalMeshes.forEach((g, id) => {
       if (!g.visible) return;
-      const offset = id.charCodeAt(id.length - 1);
+      const offset = this.crystalOffsets.get(id) ?? 0;
       g.position.y = 1.45 + Math.sin(elapsed * 3.1 + offset) * 0.26;
       g.rotation.y = elapsed * 2.0 + offset;
     });
@@ -938,19 +1164,19 @@ export class LumsEngine {
 
   private updatePlayerAndCamera(dt: number) {
     if (!this.started) {
-      // Majestic welcome orbit over the red-brick central campus
-      this.orbitAngle += dt * 0.11;
-      const r = 68;
+      // Majestic golden-hour welcome orbit over Khokha, Academic Block, Library/New SoE & Mosque
+      this.orbitAngle += dt * 0.085;
+      const r = 148;
       this.camera.position.set(
-        Math.cos(this.orbitAngle) * r,
-        36 + Math.sin(this.orbitAngle * 0.6) * 4,
-        Math.sin(this.orbitAngle) * r - 4,
+        Math.cos(this.orbitAngle) * r + 12,
+        62 + Math.sin(this.orbitAngle * 0.6) * 7,
+        Math.sin(this.orbitAngle) * r + 32,
       );
-      this.camera.lookAt(0, 5, -2);
+      this.camera.lookAt(14, 6, 36);
       return;
     }
 
-    // Keyboard turning
+    // Manual camera look keys
     if (this.keys['KeyQ']) this.camYaw += 2.2 * dt;
     if (this.keys['KeyE']) this.camYaw -= 2.2 * dt;
 
@@ -964,21 +1190,30 @@ export class LumsEngine {
     fwd -= this.touchMove.y;
     strafe += this.touchMove.x;
 
+    // Smoothly adjust camera view direction when steering Left/Right (unless mouse-dragging)
+    if (!this.isDragging && Math.abs(strafe) > 0.05) {
+      const turnRate = Math.abs(fwd) > 0.05 ? 1.55 : 1.85;
+      this.camYaw -= strafe * turnRate * dt;
+    }
+
     const sprinting = Boolean(this.keys['ShiftLeft'] || this.keys['ShiftRight']);
     const isMoving = Math.abs(fwd) > 0.05 || Math.abs(strafe) > 0.05;
 
     const baseSpeed = this.cameraMode === 'fly' ? 24 : sprinting ? 14.5 : 8.6;
-    const len = Math.hypot(fwd, strafe);
+    // When turning left/right without W/S, keep a gentle sideways/forward arc feel
+    let moveFwd = fwd;
+    let moveStrafe = Math.abs(fwd) > 0.05 && !this.isDragging ? strafe * 0.3 : strafe * 0.7;
+    const len = Math.hypot(moveFwd, moveStrafe);
     if (len > 1) {
-      fwd /= len;
-      strafe /= len;
+      moveFwd /= len;
+      moveStrafe /= len;
     }
 
     const sinY = Math.sin(this.camYaw);
     const cosY = Math.cos(this.camYaw);
     // Forward direction based on camera yaw (-sin, -cos)
-    const dirX = -sinY * fwd + cosY * strafe;
-    const dirZ = -cosY * fwd - sinY * strafe;
+    const dirX = -sinY * moveFwd + cosY * moveStrafe;
+    const dirZ = -cosY * moveFwd - sinY * moveStrafe;
 
     const [nx, nz] = this.resolveCollisions(
       this.playerPos.x + dirX * baseSpeed * dt,
@@ -988,9 +1223,9 @@ export class LumsEngine {
     this.playerPos.z = nz;
 
     if (this.cameraMode === 'fly') {
-      if (this.keys['Space']) this.playerPos.y = Math.min(48, this.playerPos.y + 14 * dt);
+      if (this.keys['Space']) this.playerPos.y = Math.min(88, this.playerPos.y + 18 * dt);
       if (this.keys['KeyC'] || this.keys['ControlLeft'])
-        this.playerPos.y = Math.max(2, this.playerPos.y - 14 * dt);
+        this.playerPos.y = Math.max(2, this.playerPos.y - 18 * dt);
     } else {
       // Gravity & jump
       this.playerVelY -= 24 * dt;
@@ -1061,13 +1296,40 @@ export class LumsEngine {
       );
       this.camera.lookAt(_lookGoal);
     } else {
-      const dist = this.camDist;
-      const ox = Math.sin(this.camYaw) * Math.cos(this.camPitch) * dist;
-      const oz = Math.cos(this.camYaw) * Math.cos(this.camPitch) * dist;
-      const oy = Math.max(1.5, Math.sin(this.camPitch) * dist + 2.4);
-      _camGoal.set(this.playerPos.x + ox, this.playerPos.y + oy, this.playerPos.z + oz);
-      this.camera.position.lerp(_camGoal, 1 - Math.exp(-10 * dt));
-      _lookGoal.set(this.playerPos.x, this.playerPos.y + 1.65, this.playerPos.z);
+      // Third-person spring-arm camera with building/wall/canopy collision avoidance
+      const pivotX = this.playerPos.x;
+      const pivotY = this.playerPos.y + 1.8;
+      const pivotZ = this.playerPos.z;
+      const cosP = Math.cos(this.camPitch);
+      const ux = Math.sin(this.camYaw) * cosP;
+      const uz = Math.cos(this.camYaw) * cosP;
+      const uy = Math.sin(this.camPitch);
+      const goalX = pivotX + ux * this.camDist;
+      const goalY = Math.max(0.95, pivotY + uy * this.camDist + 1.1);
+      const goalZ = pivotZ + uz * this.camDist;
+      const rayLen = Math.hypot(goalX - pivotX, goalY - pivotY, goalZ - pivotZ);
+
+      const safeDist = this.computeSafeCameraDistance(
+        pivotX,
+        pivotY,
+        pivotZ,
+        goalX,
+        goalY,
+        goalZ,
+        rayLen,
+      );
+      // Pull inward instantly when hitting a wall/canopy; ease back out smoothly in open space
+      const lambda = safeDist < this.currentCamDist ? 32 : 8;
+      this.currentCamDist = THREE.MathUtils.damp(this.currentCamDist, safeDist, lambda, dt);
+      const frac = rayLen > 0.001 ? Math.min(1, this.currentCamDist / rayLen) : 0;
+
+      _camGoal.set(
+        pivotX + (goalX - pivotX) * frac,
+        Math.max(0.9, pivotY + (goalY - pivotY) * frac),
+        pivotZ + (goalZ - pivotZ) * frac,
+      );
+      this.camera.position.lerp(_camGoal, 1 - Math.exp(-(safeDist < this.camDist ? 26 : 12) * dt));
+      _lookGoal.set(pivotX, this.playerPos.y + 1.65, pivotZ);
       this.camera.lookAt(_lookGoal);
     }
 
@@ -1178,12 +1440,19 @@ export class LumsEngine {
 
   private tick = () => {
     if (this.disposed) return;
+    // Pause GPU/CPU work while browser tab is hidden to keep MacBook cool & quiet
+    if (document.hidden) {
+      this.frameId = window.setTimeout(this.tick, 250);
+      return;
+    }
     const dt = Math.min(0.05, this.clock.getDelta());
     const elapsed = this.clock.getElapsedTime();
 
     this.updateLighting(dt);
     this.updateWorldProps(elapsed);
     this.updatePlayerAndCamera(dt);
+    const nightFactor = this.timeOfDay === 'night' ? 1 : this.timeOfDay === 'sunset' ? 0.55 : 0;
+    this.campusLife.update(dt, elapsed, this.playerPos.x, this.playerPos.z, nightFactor);
     this.updateRemoteActors(dt);
 
     this.renderer.render(this.scene, this.camera);
@@ -1212,6 +1481,7 @@ export class LumsEngine {
 
     this.remoteActors.forEach((a) => a.rig.dispose());
     this.localAvatar.dispose();
+    this.campusLife.dispose();
     this.campus.dispose();
     this.mats.dispose();
     this.placedBlockGeos.forEach((g) => g.dispose());

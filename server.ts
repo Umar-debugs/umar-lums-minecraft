@@ -265,9 +265,9 @@ async function startServer() {
         const player: RemotePlayer = {
           id: playerId,
           name: sanitizeName(msg.name),
-          x: clamp(msg.x, -120, 120, 58),
-          y: clamp(msg.y, 0, 60, 0),
-          z: clamp(msg.z, -120, 120, -45),
+          x: clamp(msg.x, -225, 255, -46),
+          y: clamp(msg.y, 0, 95, 0),
+          z: clamp(msg.z, -225, 195, 80),
           yaw: clamp(msg.yaw, -Math.PI * 4, Math.PI * 4, 0),
           moving: false,
           jumping: false,
@@ -315,9 +315,9 @@ async function startServer() {
       const { player } = session;
 
       if (msg.type === 'move') {
-        player.x = clamp(msg.x, -120, 120, player.x);
-        player.y = clamp(msg.y, 0, 60, player.y);
-        player.z = clamp(msg.z, -120, 120, player.z);
+        player.x = clamp(msg.x, -225, 255, player.x);
+        player.y = clamp(msg.y, 0, 95, player.y);
+        player.z = clamp(msg.z, -225, 195, player.z);
         player.yaw = clamp(msg.yaw, -Math.PI * 4, Math.PI * 4, player.yaw);
         player.moving = Boolean(msg.moving);
         player.jumping = Boolean(msg.jumping);
@@ -401,9 +401,9 @@ async function startServer() {
 
       if (msg.type === 'block:place') {
         if (!ALLOWED_BLOCK_TYPES.has(msg.blockType)) return;
-        const bx = Math.round(clamp(msg.x, -105, 105, 0));
-        const by = Math.round(clamp(msg.y, 0.5, 22.5, 0.5) * 2) / 2;
-        const bz = Math.round(clamp(msg.z, -105, 105, 0));
+        const bx = Math.round(clamp(msg.x, -210, 240, 0));
+        const by = Math.round(clamp(msg.y, 0.5, 28.5, 0.5) * 2) / 2;
+        const bz = Math.round(clamp(msg.z, -210, 180, 0));
         const key = `${bx}:${by}:${bz}`;
         const existing = placedBlocks.find((b) => `${b.x}:${b.y}:${b.z}` === key);
         if (existing) {
